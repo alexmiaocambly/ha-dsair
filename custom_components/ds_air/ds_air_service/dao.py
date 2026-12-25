@@ -10,6 +10,7 @@ from .ctrl_enum import (
     EnumOutDoorRunCond,
     EnumSwitch,
 )
+from .hd_curve import WaterCurveDetector
 
 
 def build_device_unique_id(gateway_id: str, room_id: int, unit_id: int) -> str:
@@ -242,6 +243,7 @@ class HD(Device):
         self.night_energy_switch: EnumControl.Switch | None = None
         self.temperature_set: int | None = None
         self.status: HDStatus = HDStatus()
+        self.water_curve = WaterCurveDetector()
 
 
 class HDStatus:
@@ -288,6 +290,21 @@ class HDStatus:
         self.warm_lower: float | None = warm_lower
         self.warm_temperature: float | None = warm_temperature
         self.warm_upper: float | None = warm_upper
+
+    def merge(self, other: "HDStatus") -> None:
+        """推送里只带一部分字段，没带的（None）保留已经读到的值。"""
+        for attr, value in vars(other).items():
+            if value is not None:
+                setattr(self, attr, value)
+
+    @property
+    def night_energy_known(self) -> bool:
+        """夜间节能的几项是不是都读到了（设置时要一起发，缺一项都不能发）。"""
+        return all(
+            value is not None
+            for attr, value in vars(self).items()
+            if attr.startswith("night_energy_")
+        )
 
 
 STATUS_ATTR = [

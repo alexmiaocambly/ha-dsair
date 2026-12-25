@@ -161,6 +161,8 @@ def result_factory(data: tuple, config: Config):
         device = EnumDevice.HD
         if cmd_type == EnumCmdType.NEW_HD_STATE_UPDATE.value:
             result = HDInfoChangeResult(cnt, device)
+        elif cmd_type == EnumCmdType.NEW_HD_DEVICE_INFO.value:
+            result = HDInfoQueryResult(cnt, device)
         elif cmd_type == EnumCmdType.QUERY_STATUS.value:
             result = HDQueryStatusResult(cnt, device)
         elif cmd_type == EnumCmdType.STATUS_CHANGED.value:
@@ -1201,84 +1203,110 @@ class VentilationQueryCompositeSituationResult(BaseResult):
 # HD 相关的 Result 类
 
 
-class HDInfoChangeResult(BaseResult):
-    """HD设备状态变化结果"""
+def _read_hd_record(d: Decode) -> tuple[int, int, HDStatus]:
+    """读一条水热交换器记录：房间号 + 单元号 + 1 个保留字节 + 若干「标签-长度-值」+ 0 结束（和官方 App 的解析一致）。"""
+    room = d.read1()
+    unit = d.read1()
+    d.read1()
+    status = HDStatus()
+    tag = d.read1()
+    while tag != 0:
+        length = d.read1()
+        raw = d.read(length)
+        if len(raw) != length:
+            raise IndexError("HD record truncated")
+        _set_hd_field(status, tag, raw)
+        tag = d.read1()
+    return room, unit, status
+
+
+def _set_hd_field(status: HDStatus, tag: int, raw: bytes) -> None:
+    """一个标签的值写进状态；长度对不上或不认识的标签跳过。温度都是有符号小端整数 ×10（室外会到零下）。"""
+    switches = {1: "mute_enable", 33: "switch", 34: "mute", 37: "switch_enable"}
+    numbers = {38: "warm_cold", 39: "preheat"}
+    temperatures = {35: "warm_temperature", 36: "cold_temperature", 41: "outdoor_temp"}
+    if tag in switches and len(raw) == 1:
+        if raw[0] in (0, 1):
+            setattr(status, switches[tag], EnumControl.Switch(raw[0]))
+    elif tag in numbers and len(raw) == 1:
+        setattr(status, numbers[tag], raw[0])
+    elif tag in temperatures and len(raw) == 2:
+        setattr(status, temperatures[tag], struct.unpack("<h", raw)[0] / 10.0)
+    elif tag == 2 and len(raw) == 9:
+        status.temperature_set = raw[0]
+        (
+            status.cold_upper,
+            status.cold_lower,
+            status.warm_upper,
+            status.warm_lower,
+        ) = (value / 10.0 for value in struct.unpack("<4h", raw[1:]))
+    elif tag == 40 or (tag == 39 and len(raw) == 6):
+        # 状态里是 40；夜间节能设置的回应里是 39（同一个号在状态里是 1 字节的除霜预热）
+        _set_night_energy(status, raw)
+
+
+def _set_night_energy(status: HDStatus, raw: bytes) -> None:
+    if len(raw) != 6 or raw[0] not in (0, 1):
+        return
+    status.night_energy_switch = EnumControl.Switch(raw[0])
+    status.night_energy_reduce_temp = raw[1] / 10.0
+    status.night_energy_start_hour = raw[2]
+    status.night_energy_start_minute = raw[3]
+    status.night_energy_end_hour = raw[4]
+    status.night_energy_end_minute = raw[5]
+
+
+class HDInfoQueryResult(BaseResult):
+    """HD 完整状态查询结果：1 字节数量 + 每台一条记录。"""
+
     def __init__(self, cmd_id: int, target: EnumDevice):
-        BaseResult.__init__(self, cmd_id, target, EnumCmdType.NEW_HD_STATE_UPDATE)
-        self._room: int = 0
-        self._unit: int = 0
-        self._status: HDStatus = HDStatus()
+        BaseResult.__init__(self, cmd_id, target, EnumCmdType.NEW_HD_DEVICE_INFO)
+        self._records: list[tuple[int, int, HDStatus]] = []
 
     def load_bytes(self, b: bytes, config: Config) -> None:
         d = Decode(b)
-        self._room = d.read1()
-        self._unit = d.read1()
-        d.read1()  # skip another byte
-
-        # 读取第一个标志字节
-        flag_byte = d.read1()
-
-        while flag_byte != 0:
-            field_length = d.read1()
-
-            if flag_byte == 1:  # muteEnable
-                if field_length == 1:
-                    mute_enable_value = d.read1()
-                    self._status.mute_enable = EnumControl.Switch(mute_enable_value)
-                else:
-                    d.read(field_length)
-
-            elif flag_byte == 2:  # 温度设置相关字段
-                if field_length == 9:
-                    temperature_set = d.read1()
-                    cold_upper_value = d.read2() / 10.0
-                    cold_lower_value = d.read2() / 10.0
-                    warm_upper_value = d.read2() / 10.0
-                    warm_lower_value = d.read2() / 10.0
-
-                    self._status.temperature_set = temperature_set
-                    self._status.cold_upper = cold_upper_value
-                    self._status.cold_lower = cold_lower_value
-                    self._status.warm_upper = warm_upper_value
-                    self._status.warm_lower = warm_lower_value
-                else:
-                    d.read(field_length)
-
-            elif flag_byte == 33:  # switchStatus
-                if field_length == 1:
-                    switch_value = d.read1()
-                    self._status.switch = EnumControl.Switch(switch_value)
-                else:
-                    d.read(field_length)
-
-            elif flag_byte == 34:  # mute
-                if field_length == 1:
-                    mute_value = d.read1()
-                    self._status.mute = EnumControl.Switch(mute_value)
-                else:
-                    d.read(field_length)
-
-            elif flag_byte == 35:  # warmTemperature
-                if field_length == 2:
-                    warm_temp_value = d.read2() / 10.0
-                    self._status.warm_temperature = warm_temp_value
-                else:
-                    d.read(field_length)
-
-            elif flag_byte == 36:  # coldTemperature
-                if field_length == 2:
-                    cold_temp_value = d.read2() / 10.0
-                    self._status.cold_temperature = cold_temp_value
-                else:
-                    d.read(field_length)
-
-            else:
-                d.read(field_length)
-
-            flag_byte = d.read1()
+        try:
+            for _ in range(d.read1()):
+                self._records.append(_read_hd_record(d))
+        except (struct.error, IndexError) as exc:
+            _LOGGER.debug("hd info query result truncated: %s", exc)
 
     def do(self, service: Service) -> None:
-        service.update_hd(self._room, self._unit, status=self._status)
+        for room, unit, status in self._records:
+            service.update_hd_info(room, unit, status)
+
+    @property
+    def records(self):
+        return self._records
+
+
+class HDInfoChangeResult(BaseResult):
+    """HD设备状态变化推送：一条记录，不带室外温度和夜间节能。"""
+
+    def __init__(
+        self,
+        cmd_id: int,
+        target: EnumDevice,
+        cmd_type: EnumCmdType = EnumCmdType.NEW_HD_STATE_UPDATE,
+    ):
+        BaseResult.__init__(self, cmd_id, target, cmd_type)
+        self._room: int = 0
+        self._unit: int = 0
+        self._status: HDStatus | None = None
+
+    def load_bytes(self, b: bytes, config: Config) -> None:
+        try:
+            self._room, self._unit, self._status = _read_hd_record(Decode(b))
+        except (struct.error, IndexError) as exc:
+            _LOGGER.debug("hd notify truncated: %s", exc)
+
+    def do(self, service: Service) -> None:
+        if self._status is not None:
+            service.handle_hd_notify(self._room, self._unit, self._status)
+
+    @property
+    def status(self):
+        return self._status
 
 
 class HDQueryStatusResult(BaseResult):
@@ -1326,38 +1354,11 @@ class HDStatusChangeResult(BaseResult):
             self._status.switch = EnumControl.Switch(switch_value)
 
 
-class HDControlOtherResult(BaseResult):
-    """HD其他控制结果，如夜间节能模式"""
+class HDControlOtherResult(HDInfoChangeResult):
+    """夜间节能设置的回应，格式和状态变化推送一样。"""
+
     def __init__(self, cmd_id: int, target: EnumDevice):
-        BaseResult.__init__(self, cmd_id, target, EnumCmdType.NEW_HD_NIGHT_ENERGY_SETTING)
-        self._room: int = 0
-        self._unit: int = 0
-        self._status: HDStatus = HDStatus()
-
-    def load_bytes(self, b: bytes, config: Config) -> None:
-        d = Decode(b)
-        self._room = d.read1()
-        self._unit = d.read1()
-
-        # 读取第一个标志字节
-        flag_byte = d.read1()
-
-        while flag_byte != 0:
-            field_length = d.read1()
-
-            if flag_byte == 51:  # night_energy_switch
-                if field_length == 1:
-                    night_energy_switch_value = d.read1()
-                    self._status.night_energy_switch = EnumControl.Switch(night_energy_switch_value)
-                else:
-                    d.read(field_length)
-            else:
-                d.read(field_length)
-
-            flag_byte = d.read1()
-
-    def do(self, service: Service) -> None:
-        service.update_hd(self._room, self._unit, status=self._status)
+        super().__init__(cmd_id, target, EnumCmdType.NEW_HD_NIGHT_ENERGY_SETTING)
 
 
 # 分房间地暖温控器（设备类型 10/52）相关的 Result 类

@@ -38,6 +38,8 @@ PLATFORMS = [
     Platform.FAN,
     Platform.SELECT,
     Platform.SWITCH,
+    Platform.NUMBER,
+    Platform.TIME,
     Platform.WATER_HEATER,
 ]
 

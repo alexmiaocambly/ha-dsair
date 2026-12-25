@@ -5,6 +5,7 @@ https://home-assistant.io/components/water_heater/
 """
 
 import logging
+from typing import Any
 
 from homeassistant.components.water_heater import (
     WaterHeaterEntity,
@@ -98,53 +99,9 @@ class DsWaterHeater(WaterHeaterEntity):
 
         # 更新状态
         if kwargs.get("status") is not None:
-            curstatus: HDStatus = self._device_info.status
-            newstatus: HDStatus = kwargs['status']
-
-            if newstatus.switch is not None:
-                old_mode = self.current_operation
-                curstatus.switch = newstatus.switch
-                _log(f"[HD Entity] 模式更新: {old_mode} -> {self.current_operation}")
-
-            if newstatus.warm_temperature is not None:
-                old_temp = self.target_temperature
-                curstatus.warm_temperature = newstatus.warm_temperature
-                _log(f"[HD Entity] 温度更新: {old_temp}°C -> {self.target_temperature}°C")
-
-            if newstatus.mute is not None:
-                curstatus.mute = newstatus.mute
-            if newstatus.warm_cold is not None:
-                curstatus.warm_cold = newstatus.warm_cold
-            if newstatus.preheat is not None:
-                curstatus.preheat = newstatus.preheat
-            if newstatus.cold_lower is not None:
-                curstatus.cold_lower = newstatus.cold_lower
-            if newstatus.cold_temperature is not None:
-                curstatus.cold_temperature = newstatus.cold_temperature
-            if newstatus.cold_upper is not None:
-                curstatus.cold_upper = newstatus.cold_upper
-            if newstatus.mute_enable is not None:
-                curstatus.mute_enable = newstatus.mute_enable
-            if newstatus.night_energy_end_hour is not None:
-                curstatus.night_energy_end_hour = newstatus.night_energy_end_hour
-            if newstatus.night_energy_end_minute is not None:
-                curstatus.night_energy_end_minute = newstatus.night_energy_end_minute
-            if newstatus.night_energy_reduce_temp is not None:
-                curstatus.night_energy_reduce_temp = newstatus.night_energy_reduce_temp
-            if newstatus.night_energy_start_hour is not None:
-                curstatus.night_energy_start_hour = newstatus.night_energy_start_hour
-            if newstatus.night_energy_start_minute is not None:
-                curstatus.night_energy_start_minute = newstatus.night_energy_start_minute
-            if newstatus.night_energy_switch is not None:
-                curstatus.night_energy_switch = newstatus.night_energy_switch
-            if newstatus.outdoor_temp is not None:
-                curstatus.outdoor_temp = newstatus.outdoor_temp
-            if newstatus.switch_enable is not None:
-                curstatus.switch_enable = newstatus.switch_enable
-            if newstatus.temperature_set is not None:
-                curstatus.temperature_set = newstatus.temperature_set
-            if newstatus.warm_lower is not None:
-                curstatus.warm_lower = newstatus.warm_lower
+            newstatus: HDStatus = kwargs["status"]
+            # 推送里只带一部分字段，没带的保留原值
+            self._device_info.status.merge(newstatus)
 
         # 这个回调是在收网关数据的线程里调的，不能直接 async_write_ha_state（HA 会抛异常，
         # 日志里是 hd hook error，实体就一直停在 unknown）。用线程安全的写法，和 climate.py 一样。
@@ -152,8 +109,34 @@ class DsWaterHeater(WaterHeaterEntity):
 
     @property
     def current_temperature(self) -> float | None:
-        """Return the current temperature."""
+        """网关只报一个水温：当前生效的目标出水温度（手动设的，或自动变水温算出来的），不是实测值。"""
         return self._device_info.status.warm_temperature
+
+    @property
+    def min_temp(self) -> float:
+        """能设的最低水温：用设备报的，没读到时按 25°C。"""
+        return self._device_info.status.warm_lower or self._attr_min_temp
+
+    @property
+    def max_temp(self) -> float:
+        """能设的最高水温：用设备报的，没读到时按 55°C。"""
+        return self._device_info.status.warm_upper or self._attr_max_temp
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """网关还上报、但水加热器实体没有对应字段的状态。还没读到的是 None。"""
+        status = self._device_info.status
+
+        def is_on(value: int | None) -> bool | None:
+            return None if value is None else value == 1
+
+        return {
+            # 机组启动、除霜时网关会短暂报 0 或 -1，不是真的降温
+            "outdoor_temperature": status.outdoor_temp,
+            "preheating": is_on(status.preheat),
+            # 网关没有这个开关，是按水温有没有跟着室外温度走推断的，见 ds_air_service/hd_curve.py
+            "auto_water_temperature": self._device_info.water_curve.following,
+        }
 
     @property
     def current_operation(self) -> str | None:

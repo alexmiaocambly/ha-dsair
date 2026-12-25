@@ -77,6 +77,8 @@ class MockPlatform:
     FAN = "fan"
     SELECT = "select"
     SWITCH = "switch"
+    NUMBER = "number"
+    TIME = "time"
     WATER_HEATER = "water_heater"
 
 

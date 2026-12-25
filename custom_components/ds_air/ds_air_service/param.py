@@ -396,24 +396,14 @@ class HDQueryStatusParam(HDParam):
 
 
 class HDQueryInfoParam(HDParam):
-    """HD设备信息查询参数（当前没有响应，暂不使用）"""
+    """HD 完整状态查询：子体是 4 字节整数 255 = 全部水热交换器（和官方 App 一样；只给房间号、单元号网关只回 ACK）。"""
+
     def __init__(self):
         super().__init__(EnumCmdType.NEW_HD_DEVICE_INFO, True)
-        self._device: HD | None = None
         self.subbody_ver = 0
 
     def generate_subbody(self, s: Encode, config: Config) -> None:
-        if self._device is not None:
-            s.write1(self._device.room_id)
-            s.write1(self._device.unit_id)
-
-    @property
-    def device(self):
-        return self._device
-
-    @device.setter
-    def device(self, value: HD):
-        self._device = value
+        s.write4(255)
 
 
 class HDBaseControlParam(HDParam):
@@ -448,6 +438,30 @@ class HDBaseControlParam(HDParam):
                 s.write1(val)
             elif bit == 2:
                 s.write2(val)
+
+
+class HDNightEnergyParam(HDParam):
+    """夜间节能设置：开关、降幅、起止时间是一条指令里的 6 个字节，每次都要给全。报文和官方 App 一样，末尾不带 0。"""
+
+    def __init__(self, hd: HD, status: HDStatus):
+        super().__init__(EnumCmdType.NEW_HD_NIGHT_ENERGY_SETTING, False)
+        self.subbody_ver = 0
+        self._hd = hd
+        self._status = status
+
+    def generate_subbody(self, s: Encode, config: Config) -> None:
+        status = self._status
+        s.write1(self._hd.room_id)
+        s.write1(self._hd.unit_id)
+        s.write1(0)
+        s.write1(39)
+        s.write1(6)
+        s.write1(status.night_energy_switch.value)
+        s.write1(int(round(status.night_energy_reduce_temp * 10)))
+        s.write1(status.night_energy_start_hour)
+        s.write1(status.night_energy_start_minute)
+        s.write1(status.night_energy_end_hour)
+        s.write1(status.night_energy_end_minute)
 
 
 # 分房间地暖温控器（设备类型 10/52）

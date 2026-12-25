@@ -14,6 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN, MANUFACTURER
 from .ds_air_service import HD, Service, EnumControl
+from .hd_night import DsHdNightEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -27,6 +28,7 @@ async def async_setup_entry(
     switches = []
     for hd in hds:
         switches.append(DsHdMuteSwitch(service, hd))
+        switches.append(DsHdNightSwitch(service, hd))
 
     if switches:
         async_add_entities(switches)
@@ -85,3 +87,20 @@ class DsHdMuteSwitch(SwitchEntity):
         self._device_info.status.mute = EnumControl.Switch.OFF
         self.service.hd_control(self._device_info, new_status)
         self.async_write_ha_state()
+
+
+class DsHdNightSwitch(DsHdNightEntity, SwitchEntity):
+    """夜间节能开关。"""
+
+    def __init__(self, service: Service, hd: HD) -> None:
+        super().__init__(service, hd, "night_energy")
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._device_info.status.night_energy_switch == EnumControl.Switch.ON
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self._set(night_energy_switch=EnumControl.Switch.ON)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self._set(night_energy_switch=EnumControl.Switch.OFF)

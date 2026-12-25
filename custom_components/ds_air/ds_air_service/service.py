@@ -7,7 +7,7 @@ from threading import Event, Lock, Thread
 import time
 
 from .config import Config
-from .ctrl_enum import EnumDevice
+from .ctrl_enum import EnumControl, EnumDevice
 from .dao import (
     STATUS_ATTR,
     AirCon,
@@ -32,6 +32,8 @@ from .param import (
     FloorHeaterControlParam,
     FloorHeaterQueryParam,
     HandShakeParam,
+    HDNightEnergyParam,
+    HDQueryInfoParam,
     HeartbeatParam,
     Param,
     Sensor2InfoParam,
@@ -325,6 +327,9 @@ class Service:
                                 i.alias += str(i.unit_id)
             self._query_floor_heaters(deadline)
             self._ready = True
+            if self._hds:
+                # 实体还没建，先把室外温度、夜间节能这些读进设备状态
+                self._socket_client.send(HDQueryInfoParam(), deadline)
         except Exception:
             self.destroy()
             raise
@@ -404,6 +409,22 @@ class Service:
         from .param import HDBaseControlParam
         p = HDBaseControlParam(hd, status)
         self.send_msg(p)
+
+    def hd_night_energy(self, hd: HD, **changes):
+        """改夜间节能的一项或几项（键是 HDStatus 的 night_energy_* 字段），没改的带上当前值一起发。"""
+        if not hd.status.night_energy_known:
+            raise ValueError("还没读到夜间节能的当前设置，稍后再试")
+        if (
+            hd.status.warm_cold == 2
+            and hd.status.night_energy_switch == EnumControl.Switch.ON
+        ):
+            raise ValueError("制冷时不能改夜间节能")
+        status = HDStatus()
+        status.merge(hd.status)
+        status.merge(HDStatus(**changes))
+        self.send_msg(HDNightEnergyParam(hd, status))
+        # 网关改完不推送这几项，先按发出去的显示，下次轮询再核对
+        self.handle_hd_notify(hd.room_id, hd.unit_id, HDStatus(**changes))
 
     def register_status_hook(self, device: AirCon, hook: Callable):
         self._status_hook.append((device, hook))
@@ -515,6 +536,8 @@ class Service:
                 p = HDQueryStatusParam()
                 p.device = hd
                 self.send_msg(p)
+            if self._hds:
+                self.send_msg(HDQueryInfoParam())
         if self._floor_heaters:
             self.send_msg(FloorHeaterQueryParam())
         p = Sensor2InfoParam()
@@ -593,6 +616,34 @@ class Service:
                             setattr(hd.status, attr, value)
                     self._none_stat_dev_cnt -= 1
                     break
+
+    def _find_hd(self, room: int, unit: int) -> HD | None:
+        for hd in self._hds or []:
+            if hd.room_id == room and hd.unit_id == unit:
+                return hd
+        return None
+
+    def update_hd_info(self, room: int, unit: int, status: HDStatus):
+        """完整状态查询的结果：室外温度和水温是同一时刻的，顺便判断是不是自动变水温。"""
+        hd = self._find_hd(room, unit)
+        if hd is None:
+            return
+        hd.status.merge(status)
+        if hd.status.switch == EnumControl.Switch.OFF or hd.status.warm_cold == 2:
+            hd.water_curve.reset()
+        else:
+            hd.water_curve.feed(status.outdoor_temp, status.warm_temperature)
+        self.update_hd(room, unit, status=status)
+
+    def handle_hd_notify(self, room: int, unit: int, status: HDStatus):
+        """状态变化推送。推送里没有室外温度，带水温的就马上补查一次完整状态。"""
+        hd = self._find_hd(room, unit)
+        if hd is None:
+            return
+        hd.status.merge(status)
+        self.update_hd(room, unit, status=status)
+        if status.warm_temperature is not None and self._ready:
+            self.send_msg(HDQueryInfoParam())
 
     def update_hd(self, room: int, unit: int, **kwargs):
         """更新HD设备状态"""

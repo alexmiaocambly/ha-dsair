@@ -133,6 +133,24 @@
       "month_power": {
         "name": "Current Month Power"
       }
+    },
+    "switch": {
+      "night_energy": {
+        "name": "Night energy saving"
+      }
+    },
+    "number": {
+      "night_energy_reduce": {
+        "name": "Night energy saving reduction"
+      }
+    },
+    "time": {
+      "night_energy_start": {
+        "name": "Night energy saving start"
+      },
+      "night_energy_end": {
+        "name": "Night energy saving end"
+      }
     }
   },
   "services": {

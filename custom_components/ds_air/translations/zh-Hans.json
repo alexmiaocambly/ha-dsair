@@ -133,6 +133,24 @@
       "month_power": {
         "name": "当月累计用电"
       }
+    },
+    "switch": {
+      "night_energy": {
+        "name": "夜间节能"
+      }
+    },
+    "number": {
+      "night_energy_reduce": {
+        "name": "夜间节能降低温度"
+      }
+    },
+    "time": {
+      "night_energy_start": {
+        "name": "夜间节能开始时间"
+      },
+      "night_energy_end": {
+        "name": "夜间节能结束时间"
+      }
     }
   },
   "services": {
